@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Krikbuzz Control Room</title>
+<style>
+:root{color-scheme:light dark;--bg:#f2f5f3;--card:#fff;--ink:#12231a;--mute:#5b6b62;--line:#dbe3de;--green:#146c43;--red:#c0362c;--gold:#e0a100}
+@media(prefers-color-scheme:dark){:root{--bg:#0d1511;--card:#15201a;--ink:#e8f1ec;--mute:#96a89d;--line:#29382f;--green:#3fae77;--red:#f0776c}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+header{background:#0f3d28;color:#fff;padding:12px 20px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+h1{font-size:18px;margin:0 auto 0 0}h2{font-size:15px;margin:0 0 10px}
+.pill{border:1px solid #ffffff55;border-radius:99px;padding:2px 12px;font-size:13px}
+button,input,select{font:inherit;border-radius:8px;padding:10px 14px}
+input{width:100%;margin:4px 0 12px;background:var(--card);color:var(--ink);border:1px solid var(--line)}
+button{border:0;background:var(--green);color:#fff;font-weight:600;cursor:pointer}button:disabled{opacity:.6}
+:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;min-width:0}
+#login{max-width:360px;margin:12vh auto;width:calc(100% - 24px)}#login button{width:100%}
+main{max-width:1100px;margin:auto;padding:16px;display:grid;gap:14px}
+.stats{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+.stats b{display:block;font-size:28px;font-variant-numeric:tabular-nums}
+small,.mute{color:var(--mute)}
+.cols{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))}
+ul{list-style:none;margin:0;padding:0;max-height:420px;overflow:auto}
+li{display:flex;gap:10px;align-items:center;padding:9px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+li span:nth-child(2){flex:1;min-width:0}
+.chip{flex:none;width:34px;height:34px;border-radius:50%;display:grid;place-items:center;background:var(--line);font-weight:700}
+.four{background:var(--green);color:#fff}.six{background:var(--gold);color:#000}.out{background:var(--red);color:#fff}
+.err{color:var(--red)}
+</style>
+</head>
+<body>
+<header>
+  <h1>🏏 Krikbuzz Control Room</h1>
+  <span class="pill" id="status" role="status">Signed out</span>
+  <button id="logout" hidden>Log out</button>
+</header>
+
+<form id="login" class="card">
+  <h2>Admin sign in</h2>
+  <label>Email<input id="email" type="email" required autocomplete="username"></label>
+  <label>Password<input id="password" type="password" required autocomplete="current-password"></label>
+  <button>Sign in</button>
+  <p id="loginErr" class="err" role="alert"></p>
+</form>
+
+<main id="app" hidden>
+  <div class="card">
+    <h2 id="teams">Demo match</h2>
+    <div class="stats">
+      <div><small>Score</small><b id="score">–</b></div>
+      <div><small>Overs</small><b id="overs">–</b></div>
+      <div><small>Run rate</small><b id="rate">–</b></div>
+      <div><small>Target</small><b id="target">–</b></div>
+    </div>
+    <p><button id="bowl">Bowl next ball</button> <span id="result" role="status" class="mute"></span></p>
+    <small>The simulator keeps running; this adds one extra delivery.</small>
+  </div>
+  <div class="card">
+    <h2>Test “Ask the match”</h2>
+    <label>Question<input id="q" maxlength="200" placeholder="Who is the top scorer?"></label>
+    <button id="ask">Ask</button> <p id="answer" role="status"></p>
+  </div>
+  <div class="card">
+    <h2>🎬 Fun replay</h2>
+    <button id="replay">Replay last 20 balls</button> <select id="speed" aria-label="Replay speed"><option value="1200">Normal</option><option value="500">Fast</option></select>
+    <p id="stage" role="status" style="font-size:26px;text-align:center;min-height:80px">Press replay</p>
+  </div>
+  <div class="card">
+    <h2>Blocked words</h2>
+    <input id="word" maxlength="40" placeholder="Word to block" aria-label="Word to block"><button id="block">Block word</button>
+    <ul id="words"></ul>
+  </div>
+  <div class="cols">
+    <section class="card"><h2>Ball by ball</h2>
+      <p><select id="filter" aria-label="Show balls"><option value="">All balls</option><option value="out">Wickets</option><option value="four">Fours</option><option value="six">Sixes</option></select>
+      <button id="csv">Download CSV</button></p><ul id="balls"></ul></section>
+    <section class="card"><h2>Leaderboard</h2><ul id="board"></ul></section>
+    <section class="card"><h2>Fan chat</h2><input id="search" type="search" placeholder="Search chat" aria-label="Search chat"><ul id="chat"></ul></section>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const M = '/matches/demo';
+let token = sessionStorage.getItem('kb') || '', ws, retry, poll, last = 0, teams = [];
+
+async function api(path, options = {}) {
+  const res = await fetch('/api' + path, {...options, headers: {'Content-Type': 'application/json',
+    ...(token && {Authorization: 'Bearer ' + token})}});
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && token) logout();
+  if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Request failed (' + res.status + ')');
+  return data;
+}
+
+function row(chip, text, extra = '', cls = '') {
+  const li = document.createElement('li');
+  [[chip, 'chip ' + cls], [text, ''], [extra, 'mute']].forEach(([value, name]) => {
+    if (value === null) value = '';
+    const span = document.createElement('span');
+    span.textContent = value; span.className = value === '' ? '' : name;
+    li.append(span);
+  });
+  return li;
+}
+const empty = text => row('', text);
+
+function score(s) {
+  $('score').textContent = s.runs + '/' + s.wickets;
+  $('overs').textContent = s.overs;
+  $('rate').textContent = s.run_rate;
+  $('target').textContent = s.target || '–';
+  $('teams').textContent = (teams[s.innings - 1] || 'Demo match') + ' batting · innings ' + s.innings;
+}
+
+function addBall(b) {
+  if (b.seq <= last) return;
+  last = b.seq;
+  const chip = b.wicket ? 'W' : b.extra ? 'Wd' : String(b.runs);
+  const cls = b.wicket ? 'out' : b.runs === 4 ? 'four' : b.runs === 6 ? 'six' : '';
+  const li = row(chip, b.commentary, b.over + '.' + b.ball, cls);
+  li.dataset.seq = b.seq; li.dataset.kind = cls;
+  li.hidden = !!$('filter').value && cls !== $('filter').value;
+  $('balls').prepend(li);
+  while ($('balls').children.length > 40) $('balls').lastChild.remove();
+  if (b.score) score(b.score);
+}
+
+function connect() {
+  ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?matchId=demo&since=${last}`);
+  ws.onopen = () => $('status').textContent = '● Live';
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if (m.type === 'ball') addBall(m);
+    if (m.type === 'commentary') {
+      const li = $('balls').querySelector(`[data-seq="${m.seq}"]`);
+      if (li) li.children[1].textContent = m.commentary;
+    }
+  };
+  ws.onclose = () => {
+    if (!token) return;
+    $('status').textContent = 'Reconnecting…';
+    retry = setTimeout(connect, 2000);
+  };
+}
+
+async function refresh() {
+  try {
+    const rows = (await api(M + '/leaderboard')).leaderboard;
+    $('board').replaceChildren(...(rows.length ? rows.map((r, i) => row(i + 1, r.name, r.points + ' pts')) : [empty('No predictions yet')]));
+    const chat = (await api('/admin/chat')).messages;
+    $('chat').replaceChildren(...(chat.length ? chat.map(c => withButton(row((c.name[0] || '?').toUpperCase(), c.name + ': ' + c.text,
+      new Date(c.at * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})), 'Delete', () => api('/admin/chat/' + c.id, {method: 'DELETE'}))) : [empty('No messages yet')]));
+    const words = (await api('/admin/blocked')).words;
+    $('words').replaceChildren(...words.map(w => withButton(row('', w), 'Unblock', () => api('/admin/blocked?word=' + encodeURIComponent(w), {method: 'DELETE'}))));
+  } catch (e) { $('result').textContent = e.message; }
+  searchChat();
+}
+
+function searchChat() {
+  const term = $('search').value.toLowerCase();
+  for (const li of $('chat').children) li.hidden = !li.textContent.toLowerCase().includes(term);
+}
+
+async function start() {
+  $('login').hidden = true; $('app').hidden = $('logout').hidden = false;
+  $('status').textContent = 'Connecting…';
+  try {
+    const match = (await api('/matches')).matches[0];
+    teams = match.teams;
+    score(match.score);
+    last = Math.max(0, match.last_seq - 40);
+    refresh(); poll = setInterval(refresh, 5000);
+    connect();
+  } catch (e) { $('result').textContent = e.message; }
+}
+
+function logout() {
+  token = ''; sessionStorage.removeItem('kb');
+  clearInterval(poll); clearTimeout(retry); ws?.close();
+  location.reload();
+}
+
+$('login').onsubmit = async e => {
+  e.preventDefault(); $('loginErr').textContent = '';
+  try {
+    const data = await api('/auth/login', {method: 'POST', body: JSON.stringify({email: $('email').value, password: $('password').value})});
+    if (data.user.role !== 'admin') throw new Error('This account does not have admin access.');
+    token = data.token; sessionStorage.setItem('kb', token);
+    start();
+  } catch (err) { $('loginErr').textContent = err.message; }
+};
+$('logout').onclick = logout;
+$('bowl').onclick = async () => {
+  $('bowl').disabled = true;
+  try {
+    const {ball} = await api(M + '/simulate', {method: 'POST'});
+    $('result').textContent = 'Delivery #' + ball.seq + ' bowled';
+  } catch (e) { $('result').textContent = e.message; }
+  $('bowl').disabled = false;
+};
+$('search').oninput = searchChat;
+$('filter').onchange = () => {
+  for (const li of $('balls').children) li.hidden = !!$('filter').value && li.dataset.kind !== $('filter').value;
+};
+$('ask').onclick = async () => {
+  const question = $('q').value.trim();
+  if (!question) return;
+  $('ask').disabled = true; $('answer').textContent = 'Thinking…';
+  try { $('answer').textContent = (await api(M + '/ask', {method: 'POST', body: JSON.stringify({question})})).answer; }
+  catch (e) { $('answer').textContent = e.message; }
+  $('ask').disabled = false;
+};
+$('csv').onclick = async () => {
+  try {
+    const {balls} = await api(M + '/balls?since=0');
+    const keys = ['seq', 'game', 'innings', 'over', 'ball', 'batter', 'bowler', 'runs', 'extra', 'wicket', 'commentary'];
+    const cell = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+    const csv = [keys.join(','), ...balls.map(b => keys.map(k => cell(b[k])).join(','))].join('\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([csv], {type: 'text/csv'}));
+    a.download = 'krikbuzz-balls.csv'; a.click();
+    URL.revokeObjectURL(a.href);
+  } catch (e) { $('result').textContent = e.message; }
+};
+function withButton(li, label, action) {
+  const b = document.createElement('button');
+  b.textContent = label;
+  b.onclick = async () => {
+    b.disabled = true;
+    try { await action(); await refresh(); } catch (e) { $('result').textContent = e.message; b.disabled = false; }
+  };
+  li.append(b);
+  return li;
+}
+$('block').onclick = async () => {
+  try {
+    await api('/admin/blocked', {method: 'POST', body: JSON.stringify({word: $('word').value})});
+    $('word').value = ''; refresh();
+  } catch (e) { $('result').textContent = e.message; }
+};
+let replaying = 0;
+function stopReplay(text) {
+  clearInterval(replaying); replaying = 0;
+  $('replay').textContent = 'Replay last 20 balls';
+  if (text) $('stage').textContent = text;
+}
+$('replay').onclick = async () => {
+  if (replaying) return stopReplay('Replay stopped');
+  $('replay').disabled = true;
+  try {
+    const balls = (await api(M + '/balls?since=' + Math.max(0, last - 20))).balls;
+    let i = 0;
+    const show = () => {
+      const b = balls[i++];
+      if (!b) return stopReplay('Replay finished 🏁');
+      const icon = b.wicket ? '💥 OUT!' : b.runs === 6 ? '🚀 SIX!' : b.runs === 4 ? '🔥 FOUR!' : '🏏 ' + b.runs + (b.extra ? ' (wide)' : '');
+      $('stage').textContent = icon + ' · ' + b.over + '.' + b.ball + ' — ' + b.commentary;
+      $('stage').animate([{transform: 'scale(.7)', opacity: 0}, {transform: 'scale(1)', opacity: 1}], 250);
+    };
+    $('replay').textContent = 'Stop replay';
+    replaying = setInterval(show, +$('speed').value);
+    show();
+  } catch (e) { $('stage').textContent = e.message; }
+  $('replay').disabled = false;
+};
+if (token) start();
+</script>
+</body>
+</html>

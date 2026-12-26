@@ -1,0 +1,7 @@
+fastapi
+uvicorn[standard]
+pymongo>=4.10
+bcrypt
+pyjwt
+httpx
+pytest
