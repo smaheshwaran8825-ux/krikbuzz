@@ -2,7 +2,7 @@
 
 A real-time cricket match centre with a simulated, always-running match (id `demo`).
 
-**Live:** https://krikbuzz-fe23.onrender.com/(admin page: `/admin`)
+**Live:** https://krikbuzz-fe23.onrender.com/ (admin page: `/admin`)
 
 ## Features
 - Ball-by-ball feed over WebSocket, with replay of missed balls
